@@ -129,12 +129,12 @@ function writeViews_(d) {
     const src = p.sources || [];
     const c = src.reduce(function (s, x) { return s + cost(x); }, 0), f = src.reduce(function (s, x) { return s + (+x.fee || 0); }, 0);
     src.forEach(function (x) {
-      srcRows.push([p.date || '', p.title || '', x.item || '', x.origin || '', x.forwarder || '', x.link || '', +x.qty || 0, +x.cost || 0, x.cur === 'cny' ? 'tệ' : 'đồng', rate(x), +x.fee || 0, cost(x) + (+x.fee || 0)]);
+      srcRows.push([p.date || '', p.title || '', x.item || '', x.size || '', x.color || '', x.origin || '', x.forwarder || '', x.link || '', +x.qty || 0, +x.cost || 0, x.cur === 'cny' ? 'tệ' : 'đồng', rate(x), +x.fee || 0, cost(x) + (+x.fee || 0)]);
     });
     return [p.date || '', p.title || '', p.url || '', os.length, t, pd, Math.max(0, t - pd), src.length ? c : '', src.length ? f : '', src.length ? rev - c - f : ''];
   });
   writeTable_('Bai_dang', ['Ngày', 'Tiêu đề', 'Link', 'Số đơn', 'Tổng tiền', 'Đã thu', 'Còn thu', 'Tiền nhập', 'Phí VC hộ', 'Lãi'], postRows);
-  writeTable_('Nguon_hang', ['Ngày bài', 'Bài đăng', 'Món', 'Nguồn gốc', 'Vận chuyển hộ', 'Link nhập', 'SL nhập', 'Giá nhập 1 cái', 'Đơn vị', 'Tỷ giá', 'Phí VC hộ', 'Thành tiền (đồng)'], srcRows);
+  writeTable_('Nguon_hang', ['Ngày bài', 'Bài đăng', 'Món', 'Size', 'Màu', 'Nguồn gốc', 'Vận chuyển hộ', 'Link nhập', 'SL nhập', 'Giá nhập 1 cái', 'Đơn vị', 'Tỷ giá', 'Phí VC hộ', 'Thành tiền (đồng)'], srcRows);
 }
 
 function writeTable_(name, head, rows) {
