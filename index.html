@@ -137,7 +137,7 @@ code{background:#eef1f4;padding:1px 5px;border-radius:4px}
   <div class="sh-body" style="padding:18px 16px"><div style="font-size:17px;font-weight:700;margin-bottom:6px">Bạn đã chắc chưa?</div><div id="cfMsg" style="white-space:pre-line"></div></div>
   <div class="sh-foot"><button id="cfNo" style="flex:1">Hủy</button><button id="cfYes" class="primary">OK</button></div></div></div>
 <div id="toast"></div>
-<datalist id="dlItems"></datalist><datalist id="dlOrigin"></datalist><datalist id="dlFwd"></datalist><datalist id="dlShipper"></datalist><datalist id="dlSize"></datalist><datalist id="dlColor"></datalist>
+<datalist id="dlItems"></datalist><datalist id="dlProv"></datalist><datalist id="dlWard"></datalist><datalist id="dlOrigin"></datalist><datalist id="dlFwd"></datalist><datalist id="dlShipper"></datalist><datalist id="dlSize"></datalist><datalist id="dlColor"></datalist>
 
 <script type="text/plain" id="gsCode">/**
  * Mã đồng bộ cho app "Đơn hàng FB" với Google Sheet.
@@ -678,12 +678,18 @@ function orderEdHtml(){
     <div id="cTag">${custTag()}</div>
     <div class="grid2" style="margin-top:6px"><input id="cPhone" value="${esc(c.phone)}" placeholder="Số điện thoại" inputmode="tel" autocomplete="off"><input id="cFb" value="${esc(c.fb)}" placeholder="Tên Facebook (nếu khác)"></div>
     <textarea id="cAddr" rows="2" placeholder="Địa chỉ nhận hàng" style="margin-top:6px">${esc(c.address)}</textarea>
+    <details id="spxAddr" style="margin-top:6px" ${c.province||c.ward?'open':''}><summary class="hint" style="cursor:pointer">Địa chỉ theo SPX (Tỉnh/Thành, Xã/Phường mới)${c.ward?': '+esc(c.ward)+', '+esc(c.province):''}</summary>
+      <div class="grid2" style="margin-top:6px"><input id="cProv" list="dlProv" value="${esc(c.province||'')}" placeholder="Tỉnh/Thành phố" autocomplete="off"><input id="cWard" list="dlWard" value="${esc(c.ward||'')}" placeholder="Xã/Phường" autocomplete="off"></div>
+      <input id="cStreet" value="${esc(c.street||'')}" placeholder="Địa chỉ chi tiết (số nhà, thôn, đường)" style="margin-top:6px" autocomplete="off">
+      <div class="row" style="margin-top:6px"><button class="small" data-act="guessAddr">Tự điền từ địa chỉ ở trên</button><span class="hint" id="addrMsg"></span></div>
+    </details>
   </div>
   <div class="box"><h4>Hàng khách đặt</h4>
     <div class="chips" id="quickItems">${quickItems()}</div>
     <div id="itemRows">${itemRows()}</div>
     <button class="small" data-act="addItem">+ Thêm món</button>
     <label>Phí ship cộng vào đơn (nếu có)<input id="oShip" class="money" inputmode="decimal" value="${fmtIn(o.ship)}" placeholder="0"></label>
+    <label>Cân nặng cả đơn (kg), cần khi gửi SPX<input id="oWeight" inputmode="decimal" value="${+o.weight?esc(o.weight):''}" placeholder="${calcWeight(o)?'Tự tính: '+calcWeight(o)+' kg':'Ví dụ 0,5'}" autocomplete="off"></label>
   </div>
   <div class="box"><h4>Tiền</h4>
     <div class="moneybox" id="moneyBox">${moneyBox()}</div>
@@ -702,7 +708,7 @@ function orderEdHtml(){
   </div>
   <div class="sh-foot">${ed.isNew?'':`<button class="danger" data-act="delOrder">Xóa đơn</button>`}<button class="primary" data-act="saveOrder">Lưu đơn</button></div>`;
 }
-function afterOrderEd(){fillDatalists();fillSrcLists();}
+function afterOrderEd(){fillDatalists();fillSrcLists();loadDvhc().then(()=>{fillProv();fillWards(ed&&ed.c.province);}).catch(()=>{});}
 function custTag(){
   if(!ed.c.id)return ed.c.name||ed.c.phone?'<div class="hint">Khách mới, sẽ được lưu khi lưu đơn.</div>':'';
   const n=ordersOfCust(ed.c.id).filter(o=>o.id!==ed.o.id).length;
@@ -712,7 +718,8 @@ function itemRows(){
   return ed.o.items.map((it,i)=>`<div class="item" data-i="${i}">
     <input data-k="name" list="dlItems" value="${esc(it.name)}" placeholder="Tên món" autocomplete="off">
     <div class="grid4"><input data-k="size" list="dlSize" value="${esc(it.size)}" placeholder="Size" autocomplete="off"><input data-k="color" list="dlColor" value="${esc(it.color)}" placeholder="Màu" autocomplete="off"><input data-k="qty" type="number" min="1" inputmode="numeric" value="${esc(it.qty)}" placeholder="SL"><input data-k="price" class="money" inputmode="decimal" value="${fmtIn(it.price)}" placeholder="Giá 1 cái"></div>
-    <details style="margin-top:6px" ${it.src&&(it.src.origin||+it.src.qty)?'open':''}><summary class="hint" style="cursor:pointer">Nguồn hàng (không bắt buộc, điền sau cũng được)</summary>
+    <details style="margin-top:6px" ${it.src&&(it.src.origin||+it.src.qty)?'open':''}><summary class="hint" style="cursor:pointer">Cân nặng, nguồn hàng (không bắt buộc)${+it.w?' · '+it.w+' kg/cái':''}</summary>
+      <input data-k="w" inputmode="decimal" value="${+it.w?esc(it.w):''}" placeholder="Cân nặng 1 cái (kg), ví dụ 0,3" style="margin-top:6px" autocomplete="off">
       <div class="grid2" style="margin-top:6px"><input data-k="srcOrigin" list="dlOrigin" value="${esc((it.src&&it.src.origin)||'')}" placeholder="Nguồn (Taobao, 1688, xưởng...)" autocomplete="off"><input data-k="srcQty" type="number" min="0" inputmode="numeric" value="${esc((it.src&&it.src.qty)||'')}" placeholder="SL nhập cho đơn này"></div></details>
     ${ed.o.items.length>1?`<button class="del" data-act="delItem" data-i="${i}" title="Bỏ món">✕</button>`:''}
   </div>`).join('');
@@ -720,7 +727,7 @@ function itemRows(){
 function knownItems(postId){
   // món đã có trong bài này trước, rồi tới các bài khác
   const m=new Map();
-  const add=o=>(o.items||[]).forEach(i=>{if(!i.name)return;const k=norm(i.name);if(!m.has(k))m.set(k,{name:i.name,price:i.price,size:i.size,color:i.color});});
+  const add=o=>(o.items||[]).forEach(i=>{if(!i.name)return;const k=norm(i.name);if(!m.has(k))m.set(k,{name:i.name,price:i.price,size:i.size,color:i.color,w:i.w});else if(!m.get(k).w&&i.w)m.get(k).w=i.w;});
   const all=live('orders').filter(o=>!ed||o.id!==ed.o.id);
   all.filter(o=>o.postId===postId).forEach(add);
   const inPost=m.size;
@@ -765,7 +772,8 @@ function suggestCust(q){
   const res=live('customers').filter(c=>norm(c.name+' '+c.fb).includes(nq)||(pq.length>=3&&phoneNorm(c.phone).includes(pq))).slice(0,8);
   box.innerHTML=res.map(c=>`<div data-act="pickCust" data-id="${c.id}"><b>${esc(c.name)}</b> <small>${esc(c.phone)}</small><br><small>${esc(c.address)}</small></div>`).join('');
 }
-function setCustFields(){$('#cName').value=ed.c.name||'';$('#cPhone').value=ed.c.phone||'';$('#cAddr').value=ed.c.address||'';$('#cFb').value=ed.c.fb||'';$('#cTag').innerHTML=custTag();}
+function setCustFields(){$('#cName').value=ed.c.name||'';$('#cPhone').value=ed.c.phone||'';$('#cAddr').value=ed.c.address||'';$('#cFb').value=ed.c.fb||'';$('#cTag').innerHTML=custTag();
+  if($('#cProv')){$('#cProv').value=ed.c.province||'';$('#cWard').value=ed.c.ward||'';$('#cStreet').value=ed.c.street||'';fillWards(ed.c.province);}}
 function parseMsg(txt){
   const r={name:'',phone:'',address:''};
   const phoneRe=/(?:\+?84|0)(?:[\s.\-]?\d){8,10}/;
@@ -796,6 +804,7 @@ function parseMsg(txt){
 function saveOrder(){
   const o=ed.o,c=ed.c;
   c.name=$('#cName').value.trim();c.phone=$('#cPhone').value.trim();c.address=$('#cAddr').value.trim();c.fb=$('#cFb').value.trim();
+  if($('#cProv')){c.province=snapProv($('#cProv').value);c.ward=snapWard(c.province,$('#cWard').value);c.street=$('#cStreet').value.trim();}
   o.postId=$('#oPost').value;o.tracking=(o.carrier==='direct'?'':(o.tracking||'').trim());o.shipper=(o.carrier==='direct'?(o.shipper||'').trim():'');o.note=$('#oNote').value.trim();o.date=$('#oDate').value||today();
   if(!o.postId){toast('Chưa có bài đăng. Hãy tạo bài trước.');return;}
   if(!c.name&&!c.phone){toast('Nhập tên hoặc số điện thoại khách');$('#cName').focus();return;}
@@ -803,13 +812,13 @@ function saveOrder(){
   let cust=c.id?byId('customers',c.id):null;
   if(!cust&&phoneNorm(c.phone).length>=9)cust=live('customers').find(x=>phoneNorm(x.phone)===phoneNorm(c.phone));
   if(cust){
-    const nc=Object.assign(clone(cust),{name:c.name||cust.name,phone:c.phone||cust.phone,address:c.address||cust.address,fb:c.fb||cust.fb});
-    if(JSON.stringify([nc.name,nc.phone,nc.address,nc.fb])!==JSON.stringify([cust.name,cust.phone,cust.address,cust.fb]))upsert('customers',nc);
+    const nc=Object.assign(clone(cust),{name:c.name||cust.name,phone:c.phone||cust.phone,address:c.address||cust.address,fb:c.fb||cust.fb,province:c.province||cust.province||'',ward:c.ward||cust.ward||'',street:c.street||cust.street||''});
+    if(JSON.stringify([nc.name,nc.phone,nc.address,nc.fb,nc.province,nc.ward,nc.street])!==JSON.stringify([cust.name,cust.phone,cust.address,cust.fb,cust.province,cust.ward,cust.street]))upsert('customers',nc);
     cust=nc;
-  }else{cust={id:uid(),name:c.name,phone:c.phone,address:c.address,fb:c.fb,note:'',createdAt:Date.now()};upsert('customers',cust);}
+  }else{cust={id:uid(),name:c.name,phone:c.phone,address:c.address,fb:c.fb,province:c.province||'',ward:c.ward||'',street:c.street||'',note:'',createdAt:Date.now()};upsert('customers',cust);}
   o.customerId=cust.id;
   o.items=o.items.filter(i=>i.name||+i.price);
-  o.items.forEach(i=>{i.qty=Math.max(0,parseInt(i.qty,10)||0);if(!i.lid)i.lid=uid();});
+  o.items.forEach(i=>{i.qty=Math.max(0,parseInt(i.qty,10)||0);if(!i.lid)i.lid=uid();if(!+i.w)delete i.w;});
   syncOrderSources(o);
   o.items.forEach(i=>{delete i.src;});
   if(o.status!=='xong')undoAutoPay(o);
@@ -821,7 +830,7 @@ function saveOrder(){
 /* ============ Khách hàng ============ */
 let ce=null;
 function openCust(id){
-  ce={c:clone(byId('customers',id))};
+  ce={c:clone(byId('customers',id))};loadDvhc().then(()=>{fillProv();fillWards(ce.c.province);}).catch(()=>{});
   const fn=()=>{
     const c=ce.c,os=ordersOfCust(c.id),s=stats(os);
     const groups={};os.forEach(o=>{(groups[o.postId]=groups[o.postId]||[]).push(o);});
@@ -829,7 +838,10 @@ function openCust(id){
     <div class="sh-body">
       <div class="box"><div class="grid2"><input id="ceName" value="${esc(c.name)}" placeholder="Tên"><input id="cePhone" value="${esc(c.phone)}" placeholder="Số điện thoại" inputmode="tel"></div>
         <textarea id="ceAddr" rows="2" placeholder="Địa chỉ" style="margin-top:6px">${esc(c.address)}</textarea>
-        <div class="grid2" style="margin-top:6px"><input id="ceFb" value="${esc(c.fb)}" placeholder="Tên Facebook"><input id="ceNote" value="${esc(c.note)}" placeholder="Ghi chú về khách"></div></div>
+        <div class="grid2" style="margin-top:6px"><input id="ceFb" value="${esc(c.fb)}" placeholder="Tên Facebook"><input id="ceNote" value="${esc(c.note)}" placeholder="Ghi chú về khách"></div>
+        <div class="hint" style="margin-top:8px">Địa chỉ theo SPX (Tỉnh/Thành, Xã/Phường mới)</div>
+        <div class="grid2" style="margin-top:4px"><input id="ceProv" list="dlProv" value="${esc(c.province||'')}" placeholder="Tỉnh/Thành phố" autocomplete="off"><input id="ceWard" list="dlWard" value="${esc(c.ward||'')}" placeholder="Xã/Phường" autocomplete="off"></div>
+        <input id="ceStreet" value="${esc(c.street||'')}" placeholder="Địa chỉ chi tiết" style="margin-top:6px"></div>
       <div class="boxes"><div class="bx"><span>Số bài đã đặt</span><b>${Object.keys(groups).length}</b></div><div class="bx"><span>Tổng tiền</span><b>${fmt(s.total)}</b></div><div class="bx"><span>Đã trả</span><b class="okc">${fmt(s.paid)}</b></div><div class="bx"><span>Còn nợ</span><b class="rem">${fmt(s.remain)}</b></div></div>
       ${Object.keys(groups).map(pid=>`<h3>${esc(postTitle(byId('posts',pid)))}</h3>${groups[pid].map(o=>orderRow(o)).join('')}`).join('')||'<div class="empty">Khách chưa có đơn nào.</div>'}
       <button class="primary" data-act="newOrderCust" data-id="${c.id}" style="margin-top:10px">+ Thêm đơn cho khách này</button>
@@ -840,6 +852,7 @@ function openCust(id){
 }
 function saveCust(){
   const c=ce.c;c.name=$('#ceName').value.trim();c.phone=$('#cePhone').value.trim();c.address=$('#ceAddr').value.trim();c.fb=$('#ceFb').value.trim();c.note=$('#ceNote').value.trim();
+  c.province=snapProv($('#ceProv').value);c.ward=snapWard(c.province,$('#ceWard').value);c.street=$('#ceStreet').value.trim();
   upsert('customers',c);persist();toast('Đã lưu khách');closeModal();
 }
 
@@ -856,7 +869,7 @@ function renderSum(v){
       <div class="grid2"><label>Trạng thái<select id="fStatus"><option value="">Tất cả</option><option value="open" ${f.status==='open'?'selected':''}>Chưa xong (trừ Khách đã nhận, Hủy)</option>${STATUS.map(([k,t])=>`<option value="${k}" ${f.status===k?'selected':''}>${t}</option>`).join('')}</select></label>
       <label>Tiền<select id="fMoney"><option value="">Tất cả</option><option value="owe" ${f.money==='owe'?'selected':''}>Còn phải thu</option><option value="nopay" ${f.money==='nopay'?'selected':''}>Chưa trả đồng nào (thu khi nhận)</option><option value="dep" ${f.money==='dep'?'selected':''}>Đã cọc</option><option value="full" ${f.money==='full'?'selected':''}>Đã trả đủ</option></select></label></div>
       <label>Tìm<input id="fQ" type="search" value="${esc(f.q)}" placeholder="Tên khách, SĐT, tên món, mã vận đơn"></label>
-      <div class="row" style="margin-top:8px"><button class="small" data-act="clearF">Bỏ lọc</button><button class="small" data-act="exportCsv">Xuất Excel (CSV)</button></div></div>`;
+      <div class="row" style="margin-top:8px"><button class="small" data-act="clearF">Bỏ lọc</button><button class="small" data-act="exportCsv">Xuất Excel (CSV)</button><button class="small primary" data-act="openSpx">Xuất file SPX</button></div></div>`;
     }else if(ui.sumTab==='cust'){
       top+=`<div class="toolbar"><input id="cQ" type="search" value="${esc(ui.cq)}" placeholder="Tìm tên, SĐT, địa chỉ"><select id="cSort" style="width:auto"><option value="owe" ${ui.csort==='owe'?'selected':''}>Nợ nhiều nhất</option><option value="new" ${ui.csort==='new'?'selected':''}>Đặt gần nhất</option><option value="name" ${ui.csort==='name'?'selected':''}>Tên A-Z</option><option value="total" ${ui.csort==='total'?'selected':''}>Mua nhiều nhất</option></select></div>`;
     }
@@ -876,6 +889,140 @@ function filterOrders(){
     return true;
   }).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||0)-(a.createdAt||0));
 }
+/* ============ SPX: địa chỉ, cân nặng, xuất file ============ */
+let dvhcP=null;
+function loadDvhc(){
+  if(window.SPX_DVHC)return Promise.resolve(window.SPX_DVHC);
+  if(dvhcP)return dvhcP;
+  dvhcP=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='spx-dvhc.js';sc.onload=()=>res(window.SPX_DVHC);sc.onerror=()=>{dvhcP=null;rej(new Error('Không tải được danh sách địa chỉ SPX'));};document.head.appendChild(sc);});
+  return dvhcP;
+}
+const D=()=>window.SPX_DVHC||{states:[],wards:{}};
+const n2=x=>norm(x).replace(/^(tinh|thanh pho|tp\.?|xa|phuong|dac khu|thi tran)\s+/,'').replace(/[.,]/g,' ').replace(/\s+/g,' ').trim();
+function fillProv(){const e=$('#dlProv');if(e)e.innerHTML=D().states.map(x=>`<option value="${esc(x)}">`).join('');}
+function fillWards(prov){const e=$('#dlWard');if(!e)return;const p=snapProv(prov);e.innerHTML=(D().wards[p]||[]).map(x=>`<option value="${esc(x)}">`).join('');}
+function snapProv(v){v=(v||'').trim();if(!v)return'';const k=n2(v);const al={hcm:'ho chi minh','sai gon':'ho chi minh','tp hcm':'ho chi minh',hn:'ha noi'};const kk=al[k]||k;return D().states.find(x=>n2(x)===kk)||v;}
+function snapWard(prov,v){v=(v||'').trim();if(!v)return'';const list=D().wards[snapProv(prov)]||[];const k=n2(v);return list.find(x=>norm(x)===norm(v))||list.find(x=>n2(x)===k)||v;}
+const validProv=p=>D().states.includes(p);
+const validWard=(p,w)=>(D().wards[p]||[]).includes(w);
+function guessAddr(addr){ // đoán Tỉnh/Thành và Xã/Phường mới từ địa chỉ gõ tay
+  const a=' '+norm(addr).replace(/[.,;\-\/]/g,' ').replace(/\s+/g,' ')+' ';
+  const has=x=>a.includes(' '+x+' ');
+  const alias=[['ho chi minh',['hcm','tp hcm','sai gon','ho chi minh']],['ha noi',['hn','ha noi']]];
+  let prov='',best=0;
+  D().states.forEach(st=>{const k=n2(st);const keys=[k].concat((alias.find(x=>x[0]===k)||[0,[]])[1]);keys.forEach(x=>{if(has(x)&&x.length>best){best=x.length;prov=st;}});});
+  let ward='';best=0;
+  if(prov)(D().wards[prov]||[]).forEach(w=>{const k=n2(w);if(k.length>2&&has(k)&&k.length>best){best=k.length;ward=w;}});
+  return{province:prov,ward,street:String(addr||'').trim()};
+}
+const calcWeight=o=>Math.round((o.items||[]).reduce((t,i)=>t+(+i.qty||0)*(+i.w||0),0)*100)/100;
+const weightOf=o=>+o.weight||calcWeight(o);
+function refreshWeight(){const e=$('#oWeight');if(e&&ed){const c=calcWeight(ed.o);e.placeholder=c?'Tự tính: '+c+' kg':'Ví dụ 0,5';}}
+const spxSet=()=>Object.assign({partial:'N',tryOn:'N',view:'Y',pay:'Người gửi trả',note:''},set.spx||{});
+const spxCode=o=>o.code||('FB'+o.id.slice(-6).toUpperCase());
+function spxIssues(o){
+  const c=byId('customers',o.customerId)||{},is=[];
+  if(!c.name)is.push('tên');if(phoneNorm(c.phone).length<9)is.push('SĐT');
+  if(!validProv(c.province))is.push('Tỉnh/Thành');else if(!validWard(c.province,c.ward))is.push('Xã/Phường');
+  if(!(c.street||c.address))is.push('địa chỉ chi tiết');
+  if(!weightOf(o))is.push('cân nặng');
+  if(!(o.items||[]).some(i=>i.name))is.push('tên hàng');
+  return is;
+}
+function spxRows(o){ // các dòng của 1 đơn trong file SPX
+  const c=byId('customers',o.customerId)||{},st=spxSet(),cod=remainOf(o);
+  const m=new Map();
+  (o.items||[]).filter(i=>i.name).forEach(i=>{const nm=[i.name,i.size,i.color].filter(Boolean).join(' - ');const x=m.get(nm)||{name:nm,qty:0,price:+i.price||0};x.qty+=+i.qty||0;m.set(nm,x);});
+  const items=[...m.values()],w=weightOf(o),code=spxCode(o);
+  return items.map((it,k)=>{
+    const r={A:code,I:it.name.slice(0,200),J:it.qty,K:it.price,L:w};
+    if(k===0)Object.assign(r,{B:c.name||'',C:phoneNorm(c.phone),D:c.province,E:c.ward,F:(c.street||c.address||'').slice(0,250),Q:totalOf(o),R:st.partial,S:st.tryOn,T:st.view,U:'N',W:cod>0?'Y':'N',X:cod>0?cod:'',Z:st.pay,AA:st.note||''});
+    return r;
+  });
+}
+let jszipP=null;
+function loadJSZip(){
+  if(window.JSZip)return Promise.resolve(window.JSZip);
+  if(jszipP)return jszipP;
+  jszipP=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';sc.onload=()=>res(window.JSZip);sc.onerror=()=>{jszipP=null;rej(new Error('Không tải được thư viện tạo file Excel, kiểm tra mạng'));};document.head.appendChild(sc);});
+  return jszipP;
+}
+const SPX_TEMPLATE='collect_fee_mass_order_creation_template_vn_2level_addr.xlsx';
+const SPX_SHEET='Tạo đơn (địa chỉ mới)';
+const xe=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function fillSheetRow(xml,r,cells){
+  let start=xml.indexOf(`<row r="${r}" `);if(start<0)start=xml.indexOf(`<row r="${r}">`);
+  if(start<0)throw new Error('File mẫu không có dòng '+r);
+  const end=xml.indexOf('</row>',start)+6;let row=xml.slice(start,end);
+  Object.entries(cells).forEach(([col,val])=>{
+    if(val===''||val==null)return;
+    const ref=col+r,re=new RegExp('<c r="'+ref+'"((?: [a-z]+="[^"]*")*?)\\s*/>');
+    const m=row.match(re);if(!m)throw new Error('File mẫu không có ô '+ref);
+    const attrs=m[1].replace(/ t="[^"]*"/,'');
+    const cell=typeof val==='number'?`<c r="${ref}"${attrs}><v>${val}</v></c>`:`<c r="${ref}"${attrs} t="inlineStr"><is><t xml:space="preserve">${xe(val)}</t></is></c>`;
+    row=row.replace(m[0],cell);
+  });
+  return xml.slice(0,start)+row+xml.slice(end);
+}
+async function buildSpxXlsx(buf,rows){
+  const JSZip=await loadJSZip();
+  const zip=await JSZip.loadAsync(buf);
+  let wb=await zip.file('xl/workbook.xml').async('string');
+  const rels=await zip.file('xl/_rels/workbook.xml.rels').async('string');
+  const sm=wb.match(new RegExp('<sheet [^>]*name="'+SPX_SHEET.replace(/[()]/g,'\\$&')+'"[^>]*r:id="([^"]+)"'));
+  if(!sm)throw new Error('File mẫu không có trang "'+SPX_SHEET+'"');
+  const tm=rels.match(new RegExp('Id="'+sm[1]+'"[^>]*Target="([^"]+)"'))||rels.match(new RegExp('Target="([^"]+)"[^>]*Id="'+sm[1]+'"'));
+  const path='xl/'+tm[1].replace(/^\/?xl\//,'');
+  let xml=await zip.file(path).async('string');
+  if(rows.length>494)throw new Error('Mỗi file SPX tối đa 494 dòng hàng, hãy xuất ít đơn hơn');
+  rows.forEach((cells,i)=>{xml=fillSheetRow(xml,i+2,cells);});
+  zip.file(path,xml);
+  // để Excel tính lại các cột kiểm tra của SPX khi mở file
+  wb=wb.replace(/<calcPr([^>]*?)\/>/,(m0,a)=>'<calcPr'+a.replace(/ fullCalcOnLoad="[^"]*"/,'')+' fullCalcOnLoad="1"/>');
+  zip.file('xl/workbook.xml',wb);
+  return zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',compression:'DEFLATE'});
+}
+let sx=null; // trạng thái cửa sổ xuất SPX
+function openSpxExport(){
+  const cand=live('orders').filter(o=>active(o)&&o.status!=='xong'&&!(o.status==='gui'&&o.tracking));
+  if(!sx)sx={sel:{}};
+  cand.forEach(o=>{if(!(o.id in sx.sel))sx.sel[o.id]=(o.carrier==='spx'||!o.carrier)&&o.status==='ve';});
+  const fn=()=>{
+    const list=live('orders').filter(o=>o.id in sx.sel&&byId('orders',o.id)).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const nSel=list.filter(o=>sx.sel[o.id]).length,nBad=list.filter(o=>sx.sel[o.id]&&spxIssues(o).length).length;
+    return `<div class="sh-head"><b>Xuất file tạo đơn SPX</b><button data-act="closeModal">✕</button></div>
+    <div class="sh-body">
+      <div class="hint">Chọn các đơn gửi SPX. File xuất theo mẫu "Thu COD, địa chỉ mới" của SPX: Giá trị đơn = Tổng tiền, Số tiền COD = Còn thu. Cho xem, cho thử hàng và ai trả phí lấy theo mục Cài đặt.</div>
+      <div class="row" style="margin:8px 0"><button class="small" data-act="spxAll" data-v="1">Chọn hết</button><button class="small" data-act="spxAll" data-v="0">Bỏ chọn</button><span class="hint">Đã chọn ${nSel} đơn${nBad?`, <b class="rem">${nBad} đơn còn thiếu thông tin</b>`:''}</span></div>
+      ${list.map(o=>{const c=byId('customers',o.customerId)||{},is=spxIssues(o),cod=remainOf(o);return `<div class="orow" style="cursor:default">
+        <div class="l1"><input type="checkbox" data-spx="${o.id}" ${sx.sel[o.id]?'checked':''} style="width:auto"><b>${esc(c.name||c.phone)}</b><span class="chip st-${o.status}">${ST[o.status]}</span>${o.carrier?`<span class="chip">${esc(CARRIERS[o.carrier]?CARRIERS[o.carrier].name:o.carrier)}</span>`:''}</div>
+        <div class="l2">${esc(itemsText(o))}</div>
+        <div class="l3">${esc(c.ward||'?')}, ${esc(c.province||'?')} · ${weightOf(o)||'?'} kg · Tổng ${fmt(totalOf(o))} · COD ${cod?fmt(cod):'không thu'}</div>
+        ${is.length?`<div class="l3 rem">Thiếu ${is.join(', ')} · <button class="link small" data-act="editOrder" data-id="${o.id}">Sửa đơn</button></div>`:''}
+      </div>`;}).join('')||'<div class="empty">Không có đơn nào đang chờ gửi.</div>'}
+    </div>
+    <div class="sh-foot"><button class="primary" data-act="spxExport" ${nSel?'':'disabled'}>Xuất file Excel SPX (${nSel} đơn)</button></div>`;
+  };
+  fn.after=()=>{loadDvhc().then(()=>{if(modalStack[modalStack.length-1]===fn&&!fn.drawnWithD){fn.drawnWithD=true;drawModal();}}).catch(e=>toast(e.message));};
+  showModal(fn);
+}
+async function spxExport(){
+  const list=live('orders').filter(o=>sx&&sx.sel[o.id]);
+  if(!list.length){toast('Chưa chọn đơn nào');return;}
+  try{await loadDvhc();}catch(e){toast(e.message);return;}
+  const bad=list.filter(o=>spxIssues(o).length);
+  if(bad.length){toast(bad.length+' đơn còn thiếu thông tin, bấm Sửa đơn ở từng đơn');return;}
+  const btn=$('[data-act=spxExport]');if(btn){btn.disabled=true;btn.textContent='Đang tạo file…';}
+  try{
+    const r=await fetch(SPX_TEMPLATE,{cache:'no-cache'});if(!r.ok)throw new Error('Không tải được file mẫu SPX');
+    const rows=[];list.forEach(o=>rows.push(...spxRows(o)));
+    const blob=await buildSpxXlsx(await r.arrayBuffer(),rows);
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='SPX-tao-don-'+today()+'.xlsx';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);
+    toast('Đã xuất '+list.length+' đơn. Lên spx.vn: Tạo đơn → Tạo nhiều đơn hàng → chọn file này');
+  }catch(e){toast('Không xuất được: '+e.message);}
+  finally{if(btn){btn.disabled=false;btn.textContent='Xuất file Excel SPX';}}
+}
+
 /* ============ Nguồn hàng & lãi ============ */
 const rateOf=x=>x.cur==='cny'?(+x.rate||+set.rate||0):1;
 const srcCost=x=>(+x.qty||0)*(+x.cost||0)*rateOf(x);      // tiền nhập (đồng)
@@ -1100,6 +1247,14 @@ function renderSet(v){
   <p class="hint">Ai có cả link và mã bí mật thì đọc được dữ liệu, nên đừng gửi hai thứ này cho người khác.</p>
   </details></div>
 
+  <div class="card"><h3 style="margin-top:0">Mặc định cho đơn SPX</h3>
+  ${(()=>{const st=spxSet(),yn=(id,v)=>`<select id="${id}"><option value="Y" ${v==='Y'?'selected':''}>Có</option><option value="N" ${v!=='Y'?'selected':''}>Không</option></select>`;
+  return `<div class="grid2"><label style="margin-top:0">Cho xem hàng, không cho thử${yn('spView',st.view)}</label><label style="margin-top:0">Cho phép thử hàng${yn('spTry',st.tryOn)}</label></div>
+  <div class="grid2"><label>Giao hàng một phần${yn('spPart',st.partial)}</label><label>Ai trả phí ship SPX<select id="spPay"><option ${st.pay==='Người gửi trả'?'selected':''}>Người gửi trả</option><option ${st.pay==='Người nhận trả'?'selected':''}>Người nhận trả</option></select></label></div>
+  <label>Lưu ý giao hàng (ghi cho mọi đơn, có thể bỏ trống)<input id="spNote" value="${esc(st.note)}" placeholder="VD: Gọi trước khi giao"></label>
+  <div class="row" style="margin-top:8px"><button data-act="saveSpx">Lưu mặc định SPX</button></div>`;})()}
+  <p class="hint">Dùng khi xuất file tạo đơn hàng loạt ở Tổng hợp → Tất cả → Xuất file SPX.</p></div>
+
   <div class="card"><h3 style="margin-top:0">Tỷ giá nhập hàng</h3>
   <div class="row"><span style="white-space:nowrap">1 tệ =</span><input id="sRate" class="money" inputmode="decimal" value="${fmtIn(set.rate)}" placeholder="VD 3.600"><span>đồng</span><button data-act="saveRate">Lưu</button></div>
   <p class="hint">Dùng để đổi giá nhập tính bằng tệ ra đồng. Mỗi nguồn hàng giữ tỷ giá lúc bạn lưu nó, đổi tỷ giá sau này không làm đổi lãi các bài cũ.</p></div>
@@ -1222,6 +1377,7 @@ const ACT={
     const old=r.phone&&live('customers').find(x=>phoneNorm(x.phone)===r.phone);
     if(old){ed.c=clone(old);if(r.address&&!ed.c.address)ed.c.address=r.address;toast('Đã tìm thấy khách cũ theo số điện thoại');}
     else{ed.c={id:'',name:r.name,phone:r.phone,address:r.address,fb:''};toast('Đã tách, bạn kiểm tra lại nhé');}
+    if(ed.c.address&&!ed.c.ward){const g=guessAddr(ed.c.address);if(g.province){ed.c.province=g.province;ed.c.ward=g.ward||'';ed.c.street=ed.c.street||g.street;}}
     setCustFields();$('#pasteBox').open=false;},
   copyShip:()=>{const c={name:$('#cName').value,phone:$('#cPhone').value,address:$('#cAddr').value};const r=remainOf(ed.o);
     copyText(`${c.name} - ${c.phone}\n${c.address}\nHàng: ${itemsText(ed.o)}\nThu hộ: ${r?fmt(r):'0đ (đã trả đủ)'}`);},
@@ -1232,6 +1388,16 @@ const ACT={
   sumOpen:t=>{ui.sumOpen[t.dataset.id]=!ui.sumOpen[t.dataset.id];renderSumList();},
   copyAgg:t=>copyText(aggText(t.dataset.id)),
   openSources:t=>openSources(t.dataset.id),
+  openSpx:()=>openSpxExport(),
+  spxAll:t=>{Object.keys(sx.sel).forEach(k=>sx.sel[k]=t.dataset.v==='1');drawModal();},
+  spxExport:()=>spxExport(),
+  saveSpx:()=>{set.spx={view:$('#spView').value,tryOn:$('#spTry').value,partial:$('#spPart').value,pay:$('#spPay').value,note:$('#spNote').value.trim()};saveSet();toast('Đã lưu mặc định SPX');},
+  guessAddr:async()=>{try{await loadDvhc();}catch(e){toast(e.message);return;}
+    const g=guessAddr($('#cAddr').value);
+    if(!g.province){$('#addrMsg').textContent='Không đoán được Tỉnh/Thành, bạn chọn trong danh sách nhé';return;}
+    ed.c.province=g.province;ed.c.ward=g.ward;if(!ed.c.street)ed.c.street=g.street;
+    $('#cProv').value=g.province;$('#cWard').value=g.ward||'';$('#cStreet').value=ed.c.street;fillWards(g.province);
+    $('#addrMsg').textContent=g.ward?'Đã điền, bạn kiểm tra lại nhé':'Đã điền Tỉnh/Thành, bạn chọn Xã/Phường mới';},
   addSrc:t=>{se.p.sources.push(blankSrc({item:t.dataset.name,qty:''}));drawModal();},
   srowSave:t=>{const tr=t.closest('tr');const origin=$('[data-f=origin]',tr).value.trim(),qty=parseInt($('[data-f=qty]',tr).value,10)||0;
     if(!origin&&!qty){toast('Nhập nguồn hoặc SL nhập');return;}
@@ -1282,9 +1448,15 @@ document.addEventListener('input',e=>{
   if(t.id==='cPhone'){const pq=phoneNorm(t.value);if(!ed.c.id&&pq.length>=9){const old=live('customers').find(x=>phoneNorm(x.phone)===pq);if(old){ed.c=clone(old);setCustFields();toast('Số này là khách cũ: '+old.name);}}return;}
   if(t.id==='oShip'){ed.o.ship=parseMoney(t.value);refreshMoney();return;}
   if(t.id==='oTrack'){ed.o.tracking=t.value;return;}
+  if(t.id==='oWeight'){ed.o.weight=parseFloat(String(t.value).replace(',','.'))||0;return;}
+  if(t.id==='ceProv'){fillWards(t.value);return;}
+  if(t.id==='cProv'&&ed){ed.c.province=t.value;fillWards(t.value);return;}
+  if(t.id==='cWard'&&ed){ed.c.ward=t.value;return;}
+  if(t.id==='cStreet'&&ed){ed.c.street=t.value;return;}
   if(t.id==='oShipper'){ed.o.shipper=t.value;return;}
   const row=t.closest('.item');
   if(row){const i=+row.dataset.i,k=t.dataset.k,it=ed.o.items[i];if(!it)return;
+    if(k==='w'){it.w=parseFloat(String(t.value).replace(',','.'))||0;refreshWeight();return;}
     if(k==='srcOrigin'){it.src=it.src||{};it.src.origin=t.value;return;}
     if(k==='srcQty'){it.src=it.src||{};it.src.qty=parseInt(t.value,10)||0;return;}
     if(k==='price')it.price=parseMoney(t.value);else if(k==='qty')it.qty=parseInt(t.value,10)||0;else it[k]=t.value;
@@ -1292,6 +1464,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const t=e.target;
+  if(t.dataset&&t.dataset.spx&&sx){sx.sel[t.dataset.spx]=t.checked;drawModal();return;}
   if(se&&t.closest('[data-sid]')&&['size','color','qty','origin'].includes(t.dataset.k)){const sb=$('#stockBox');if(sb)sb.innerHTML=stockTable(se.p,se.p.sources,'modal');}
   if(t.tagName==='SELECT'&&t.closest('[data-sid]')){t.dispatchEvent(new Event('input',{bubbles:true}));return;}
   if(t.id==='pFile'){addPhotos([...t.files]);t.value='';return;}
@@ -1302,6 +1475,7 @@ document.addEventListener('change',e=>{
   if(ed&&t.closest('.item')&&t.dataset.k==='name'){ // chọn món đã biết thì tự điền giá
     const i=+t.closest('.item').dataset.i,it=ed.o.items[i];const k=knownItems(ed.o.postId).list.find(x=>norm(x.name)===norm(it.name));
     if(k&&!it.price&&k.price){it.price=k.price;$('[data-k="price"]',t.closest('.item')).value=fmtIn(k.price);refreshMoney();}
+    if(k&&!+it.w&&+k.w){it.w=k.w;$('[data-k="w"]',t.closest('.item')).value=k.w;refreshWeight();}
   }
 });
 document.addEventListener('focusout',e=>{const t=e.target;if(t.classList&&t.classList.contains('costIn')&&se){const sc=t.closest('[data-sid]');const x=sc&&se.p.sources[+sc.dataset.sid];if(x&&x.cur!=='cny')t.value=fmtIn(x.cost);}if(t.classList&&t.classList.contains('money')&&t.id!=='payAmt'){const v=parseMoney(t.value);t.value=fmtIn(v);}});
