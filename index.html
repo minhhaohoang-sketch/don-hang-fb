@@ -553,7 +553,7 @@ function closeModal(){
   modalStack.pop();
   if(modalStack.length){drawModal();return;}
   $('#modal').classList.add('hidden');$('#sheet').innerHTML='';document.body.style.overflow='';
-  render();
+  pendingRender=false;render();
 }
 const modalOpen=()=>modalStack.length>0;
 
@@ -597,20 +597,49 @@ async function resolveFb(url){
     const j=await r.json();
     if(!j.ok)return{err:j.error||'Google Sheet báo lỗi'};
     if(j.resolved===undefined)return{err:'Mã Apps Script trên Google Sheet là bản cũ, cần cập nhật (xem Cài đặt).'};
-    if(!j.resolved)return{err:'Facebook không cho lấy link thật, thường do bài không để chế độ Công khai.'};
+    if(!j.resolved)return{err:'Facebook chưa trả link thật (có lúc Facebook trả, có lúc không; bài không để Công khai thì không lấy được).',retry:true};
     return{url:j.url};
-  }catch(e){return{err:'Không kết nối được Google Sheet.'};}
+  }catch(e){return{err:'Không kết nối được Google Sheet.',retry:true};}
   finally{clearTimeout(tm);}
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function resolveFbRetry(url,onTry){ // thử 1 lần + 3 lần nữa, cách nhau vài giây
+  let r;
+  for(let i=1;i<=4;i++){
+    if(onTry)onTry(i);
+    r=await resolveFb(url);
+    if(r.url||!r.retry)return r;
+    if(i<4)await sleep(3000);
+  }
+  return r;
+}
+let bgResolving=false;const bgTried={};
+async function resolvePendingShares(){ // thử ngầm các bài còn link chia sẻ
+  if(bgResolving||!set.url||!set.gsVersion||set.gsVersion<GS_VERSION)return;
+  bgResolving=true;
+  try{
+    const now=Date.now();
+    const list=live('posts').filter(p=>isShareLink(p.url)&&(!bgTried[p.id]||now-bgTried[p.id]>5*60000)).slice(0,5);
+    let n=0;
+    for(const p0 of list){
+      bgTried[p0.id]=Date.now();
+      const r=await resolveFb(p0.url);
+      const p=byId('posts',p0.id);
+      if(r.url&&p&&p.url===p0.url){const np=clone(p);np.shareUrl=np.url;np.url=r.url;upsert('posts',np);n++;}
+      await sleep(1500);
+    }
+    if(n){persist();toast(n===1?'Đã lấy được link thật cho 1 bài, khung bài đã hiện':'Đã lấy được link thật cho '+n+' bài');if(!modalOpen()&&ui.tab==='posts')renderPostList();else pendingRender=true;}
+  }finally{bgResolving=false;}
 }
 async function savePost(){
   const p=pe.p;p.url=cleanUrl($('#pUrl').value);p.title=$('#pTitle').value.trim();p.date=$('#pDate').value||today();p.note=$('#pNote').value.trim();
   if(!p.url&&!p.title&&!p.images.length){toast('Nhập link bài hoặc tên gợi nhớ');return;}
   if(isShareLink(p.url)){
-    const btn=$('[data-act=savePost]');if(btn){btn.disabled=true;btn.textContent='Đang lấy link thật…';}
-    const r=await resolveFb(p.url);
+    const btn=$('[data-act=savePost]');if(btn)btn.disabled=true;
+    const r=await resolveFbRetry(p.url,i=>{if(btn)btn.textContent='Đang lấy link thật…'+(i>1?' (thử lần '+i+'/4)':'');});
     if(btn){btn.disabled=false;btn.textContent='Lưu bài';}
     if(r.url){p.shareUrl=p.url;p.url=r.url;pe.msg='Đã lưu bài và đổi link chia sẻ sang link thật';}
-    else pe.msg=r.err+' App vẫn giữ link chia sẻ để bấm mở.';
+    else pe.msg=r.err+(r.retry?' App giữ link chia sẻ và sẽ tự thử lại khi bạn mở app.':' App vẫn giữ link chia sẻ để bấm mở.');
   }
   if(pe.isNew&&p.url){const dup=live('posts').find(x=>x.url===p.url||x.shareUrl===p.url);if(dup){toast('Link này đã có bài: '+postTitle(dup));return;}}
   upsert('posts',p);persist();toast(pe.msg||'Đã lưu bài');pe.msg='';
@@ -1096,6 +1125,7 @@ async function syncNow(manual){
     if(!j.ok)throw new Error(j.error||'Google Sheet báo lỗi');
     db=mergeDb(db,j.data||{});saveLocal();if(fixReceived())scheduleSync();
     set.gsVersion=j.version||1;set.lastSync=Date.now();saveSet();syncErr='';syncState='ok';
+    setTimeout(resolvePendingShares,500);
     if(manual)toast('Đã đồng bộ với Google Sheet');
     if(modalOpen())pendingRender=true;else if(ui.tab!=='set')render();
   }catch(e){
@@ -1289,7 +1319,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 
 if(fixReceived())setTimeout(scheduleSync,0);
 render();
-if(set.url&&set.auto!==false)syncNow(false);
+if(set.url&&set.auto!==false)syncNow(false);else if(set.url)setTimeout(resolvePendingShares,2000);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
