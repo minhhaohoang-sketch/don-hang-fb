@@ -14,26 +14,33 @@
  */
 const MA_BI_MAT = 'doi-ma-nay';
 
+const PHIEN_BAN = 2;
 const COLLS = ['posts', 'customers', 'orders'];
-const STATUS_NAME = { chot: 'Đã chốt', dat: 'Đã đặt TQ', ve: 'Hàng về', gui: 'Đã gửi', xong: 'Xong', huy: 'Hủy' };
+const CARRIER_NAME = { spx: 'SPX', vtp: 'ViettelPost', direct: 'Ship trực tiếp' };
+const STATUS_NAME = { chot: 'Đã chốt', dat: 'Đã đặt TQ', ve: 'Hàng về', gui: 'Đã gửi', xong: 'Khách đã nhận', huy: 'Hủy' };
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.key !== MA_BI_MAT) return out_({ ok: false, error: 'Sai mã bí mật' });
-  return out_({ ok: true, data: readData_() });
+  return out_({ ok: true, data: readData_(), version: PHIEN_BAN });
 }
 
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: 'Dữ liệu gửi lên không đọc được' }); }
   if (body.key !== MA_BI_MAT) return out_({ ok: false, error: 'Sai mã bí mật' });
+  if (body.action === 'resolve') {
+    let url = '';
+    try { url = resolveFb_(String(body.url || '')); } catch (err) { url = ''; }
+    return out_({ ok: true, resolved: !!url, url: url, version: PHIEN_BAN });
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const merged = mergeDb_(readData_(), body.data || {});
     writeData_(merged);
     try { writeViews_(merged); } catch (err) { /* trang xem chỉ để đọc, lỗi ở đây không ảnh hưởng dữ liệu */ }
-    return out_({ ok: true, data: merged, time: Date.now() });
+    return out_({ ok: true, data: merged, time: Date.now(), version: PHIEN_BAN });
   } finally {
     lock.releaseLock();
   }
@@ -101,9 +108,9 @@ function writeViews_(d) {
       const v = [i.size, i.color].filter(String).join(', ');
       return i.name + (v ? ' (' + v + ')' : '') + ' x' + i.qty;
     }).join('; ');
-    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', o.tracking || '', o.note || ''];
+    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', CARRIER_NAME[o.carrier] || '', o.tracking || '', o.note || ''];
   });
-  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Mã vận đơn', 'Ghi chú'], orderRows);
+  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Gửi bằng', 'Mã vận đơn', 'Ghi chú'], orderRows);
 
   const custRows = live('customers').map(function (c) {
     const os = orders.filter(function (o) { return o.customerId === c.id && o.status !== 'huy'; });
@@ -129,4 +136,53 @@ function writeTable_(name, head, rows) {
   }));
   sh.getRange(1, 1, 1, head.length).setFontWeight('bold');
   sh.setFrozenRows(1);
+}
+
+/* Đổi link chia sẻ Facebook (facebook.com/share/...) sang link thật của bài. Trả '' nếu không lấy được. */
+function resolveFb_(url) {
+  const ok = /^https:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.me|fb\.watch)\//i;
+  if (!ok.test(url)) return '';
+  let cur = url;
+  for (let i = 0; i < 6; i++) {
+    const r = UrlFetchApp.fetch(cur, {
+      followRedirects: false, muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36', 'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8' }
+    });
+    const code = r.getResponseCode();
+    const h = r.getAllHeaders();
+    let loc = h.Location || h.location || '';
+    if (Array.isArray(loc)) loc = loc[0];
+    if (code >= 300 && code < 400 && loc) {
+      if (loc.indexOf('http') !== 0) loc = 'https://www.facebook.com' + loc;
+      if (/\/login|\/checkpoint|\/recover/.test(loc)) {
+        const m = loc.match(/[?&]next=([^&]+)/);
+        if (m) { const nx = decodeURIComponent(m[1]); if (isFbPost_(nx)) return cleanFb_(nx); }
+        return '';
+      }
+      if (!ok.test(loc)) return '';
+      cur = loc;
+      if (isFbPost_(cur)) return cleanFb_(cur);
+      continue;
+    }
+    if (code === 200) {
+      const html = r.getContentText();
+      const m = html.match(/<link rel="canonical" href="([^"]+)"/) || html.match(/property="og:url" content="([^"]+)"/);
+      if (m) { const u = m[1].replace(/&amp;/g, '&'); if (isFbPost_(u)) return cleanFb_(u); }
+    }
+    return '';
+  }
+  return '';
+}
+
+function isFbPost_(u) {
+  return /facebook\.com\//i.test(u) && !/\/share\//.test(u) &&
+    /(\/posts\/|\/videos\/|\/reel\/|\/photo|permalink\.php|story\.php|\/permalink\/|fbid=|\/watch)/i.test(u);
+}
+
+function cleanFb_(u) {
+  u = u.split('#')[0].replace(/:\/\/(m|web)\.facebook\.com/i, '://www.facebook.com');
+  const q = u.split('?');
+  if (q.length < 2) return u;
+  const keep = q[1].split('&').filter(function (kv) { return /^(story_fbid|id|fbid|v|set)=/.test(kv); });
+  return q[0] + (keep.length ? '?' + keep.join('&') : '');
 }

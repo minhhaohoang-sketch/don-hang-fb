@@ -133,6 +133,9 @@ code{background:#eef1f4;padding:1px 5px;border-radius:4px}
 </nav>
 <div id="modal" class="modal hidden"><div class="sheet" id="sheet"></div></div>
 <div id="lb" class="hidden" data-act="closeLb"><img alt=""></div>
+<div id="cf" class="modal hidden" style="z-index:30;align-items:center"><div class="sheet" style="max-width:380px;border-radius:14px;margin:0 16px">
+  <div class="sh-body" style="padding:18px 16px"><div style="font-size:17px;font-weight:700;margin-bottom:6px">Bạn đã chắc chưa?</div><div id="cfMsg" style="white-space:pre-line"></div></div>
+  <div class="sh-foot"><button id="cfNo" style="flex:1">Hủy</button><button id="cfYes" class="primary">OK</button></div></div></div>
 <div id="toast"></div>
 <datalist id="dlItems"></datalist><datalist id="dlSize"></datalist><datalist id="dlColor"></datalist>
 
@@ -152,26 +155,33 @@ code{background:#eef1f4;padding:1px 5px;border-radius:4px}
  */
 const MA_BI_MAT = 'doi-ma-nay';
 
+const PHIEN_BAN = 2;
 const COLLS = ['posts', 'customers', 'orders'];
-const STATUS_NAME = { chot: 'Đã chốt', dat: 'Đã đặt TQ', ve: 'Hàng về', gui: 'Đã gửi', xong: 'Xong', huy: 'Hủy' };
+const CARRIER_NAME = { spx: 'SPX', vtp: 'ViettelPost', direct: 'Ship trực tiếp' };
+const STATUS_NAME = { chot: 'Đã chốt', dat: 'Đã đặt TQ', ve: 'Hàng về', gui: 'Đã gửi', xong: 'Khách đã nhận', huy: 'Hủy' };
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.key !== MA_BI_MAT) return out_({ ok: false, error: 'Sai mã bí mật' });
-  return out_({ ok: true, data: readData_() });
+  return out_({ ok: true, data: readData_(), version: PHIEN_BAN });
 }
 
 function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: 'Dữ liệu gửi lên không đọc được' }); }
   if (body.key !== MA_BI_MAT) return out_({ ok: false, error: 'Sai mã bí mật' });
+  if (body.action === 'resolve') {
+    let url = '';
+    try { url = resolveFb_(String(body.url || '')); } catch (err) { url = ''; }
+    return out_({ ok: true, resolved: !!url, url: url, version: PHIEN_BAN });
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const merged = mergeDb_(readData_(), body.data || {});
     writeData_(merged);
     try { writeViews_(merged); } catch (err) { /* trang xem chỉ để đọc, lỗi ở đây không ảnh hưởng dữ liệu */ }
-    return out_({ ok: true, data: merged, time: Date.now() });
+    return out_({ ok: true, data: merged, time: Date.now(), version: PHIEN_BAN });
   } finally {
     lock.releaseLock();
   }
@@ -239,9 +249,9 @@ function writeViews_(d) {
       const v = [i.size, i.color].filter(String).join(', ');
       return i.name + (v ? ' (' + v + ')' : '') + ' x' + i.qty;
     }).join('; ');
-    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', o.tracking || '', o.note || ''];
+    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', CARRIER_NAME[o.carrier] || '', o.tracking || '', o.note || ''];
   });
-  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Mã vận đơn', 'Ghi chú'], orderRows);
+  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Gửi bằng', 'Mã vận đơn', 'Ghi chú'], orderRows);
 
   const custRows = live('customers').map(function (c) {
     const os = orders.filter(function (o) { return o.customerId === c.id && o.status !== 'huy'; });
@@ -267,6 +277,55 @@ function writeTable_(name, head, rows) {
   }));
   sh.getRange(1, 1, 1, head.length).setFontWeight('bold');
   sh.setFrozenRows(1);
+}
+
+/* Đổi link chia sẻ Facebook (facebook.com/share/...) sang link thật của bài. Trả '' nếu không lấy được. */
+function resolveFb_(url) {
+  const ok = /^https:\/\/(www\.|m\.|web\.)?(facebook\.com|fb\.me|fb\.watch)\//i;
+  if (!ok.test(url)) return '';
+  let cur = url;
+  for (let i = 0; i < 6; i++) {
+    const r = UrlFetchApp.fetch(cur, {
+      followRedirects: false, muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36', 'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8' }
+    });
+    const code = r.getResponseCode();
+    const h = r.getAllHeaders();
+    let loc = h.Location || h.location || '';
+    if (Array.isArray(loc)) loc = loc[0];
+    if (code >= 300 && code < 400 && loc) {
+      if (loc.indexOf('http') !== 0) loc = 'https://www.facebook.com' + loc;
+      if (/\/login|\/checkpoint|\/recover/.test(loc)) {
+        const m = loc.match(/[?&]next=([^&]+)/);
+        if (m) { const nx = decodeURIComponent(m[1]); if (isFbPost_(nx)) return cleanFb_(nx); }
+        return '';
+      }
+      if (!ok.test(loc)) return '';
+      cur = loc;
+      if (isFbPost_(cur)) return cleanFb_(cur);
+      continue;
+    }
+    if (code === 200) {
+      const html = r.getContentText();
+      const m = html.match(/<link rel="canonical" href="([^"]+)"/) || html.match(/property="og:url" content="([^"]+)"/);
+      if (m) { const u = m[1].replace(/&amp;/g, '&'); if (isFbPost_(u)) return cleanFb_(u); }
+    }
+    return '';
+  }
+  return '';
+}
+
+function isFbPost_(u) {
+  return /facebook\.com\//i.test(u) && !/\/share\//.test(u) &&
+    /(\/posts\/|\/videos\/|\/reel\/|\/photo|permalink\.php|story\.php|\/permalink\/|fbid=|\/watch)/i.test(u);
+}
+
+function cleanFb_(u) {
+  u = u.split('#')[0].replace(/:\/\/(m|web)\.facebook\.com/i, '://www.facebook.com');
+  const q = u.split('?');
+  if (q.length < 2) return u;
+  const keep = q[1].split('&').filter(function (kv) { return /^(story_fbid|id|fbid|v|set)=/.test(kv); });
+  return q[0] + (keep.length ? '?' + keep.join('&') : '');
 }
 </script>
 <script>
@@ -294,6 +353,11 @@ function parseMoney(s){
   if(isNaN(v))return 0;
   return (v>0&&v<1000)?v*1000:v; // gõ 150 hiểu là 150.000đ
 }
+function ask(msg){
+  return new Promise(res=>{const cf=$('#cf');$('#cfMsg').textContent=msg||'';cf.classList.remove('hidden');
+    const done=v=>{cf.classList.add('hidden');$('#cfYes').onclick=$('#cfNo').onclick=cf.onclick=null;res(v);};
+    $('#cfYes').onclick=()=>done(true);$('#cfNo').onclick=()=>done(false);cf.onclick=e=>{if(e.target===cf)done(false);};$('#cfYes').focus();});
+}
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('show'),2600);}
 async function copyText(txt){
   try{await navigator.clipboard.writeText(txt);}
@@ -307,8 +371,11 @@ function download(name,text,type){
 
 /* ============ Dữ liệu ============ */
 const LS_DATA='bhfb_data_v1', LS_SET='bhfb_settings_v1';
-const STATUS=[['chot','Đã chốt'],['dat','Đã đặt TQ'],['ve','Hàng về'],['gui','Đã gửi'],['xong','Xong'],['huy','Hủy']];
+const STATUS=[['chot','Đã chốt'],['dat','Đã đặt TQ'],['ve','Hàng về'],['gui','Đã gửi'],['xong','Khách đã nhận'],['huy','Hủy']];
 const ST=Object.fromEntries(STATUS);
+const CARRIERS={spx:{name:'SPX',url:c=>'https://spx.vn/track?'+encodeURIComponent(c)},vtp:{name:'ViettelPost',url:c=>'https://viettelpost.com.vn/tra-cuu-hanh-trinh-don/'},direct:{name:'Ship trực tiếp'}};
+const isShareLink=u=>/(facebook\.com\/share\/|fb\.me\/|fb\.watch\/)/i.test(u||'');
+const GS_VERSION=2;
 const COLLS=['posts','customers','orders'];
 let db=loadDb(), set=loadSet();
 function loadDb(){try{const d=JSON.parse(localStorage.getItem(LS_DATA));if(d&&d.posts)return d;}catch(e){}return{posts:[],customers:[],orders:[]};}
@@ -336,6 +403,15 @@ const totalOf=o=>(o.items||[]).reduce((s,i)=>s+(+i.qty||0)*(+i.price||0),0)+(+o.
 const paidOf=o=>(o.payments||[]).reduce((s,p)=>s+(+p.amount||0),0);
 const remainOf=o=>Math.max(0,totalOf(o)-paidOf(o));
 function payKind(o){const t=totalOf(o),p=paidOf(o);if(p<=0)return['cod','Thu khi nhận'];if(p<t)return['coc','Đã cọc'];return['du','Đã trả đủ'];}
+function fillPaidForReceived(o,note){
+  const r=totalOf(o)-paidOf(o);
+  if(o.status==='xong'&&r>0){o.payments=o.payments||[];o.payments.push({id:uid(),amount:r,date:today(),note:note||'thu khi khách nhận hàng'});return true;}
+  return false;
+}
+function fixReceived(){
+  let n=0;db.orders.forEach(o=>{if(!o.deleted&&fillPaidForReceived(o,'thu khi khách nhận hàng (tự thêm)')){o.updatedAt=Date.now();n++;}});
+  if(n)saveLocal();return n;
+}
 function stats(orders){
   const a=orders.filter(active);
   return{n:a.length,cust:new Set(a.map(o=>o.customerId)).size,qty:a.reduce((s,o)=>s+qtyOf(o),0),
@@ -383,7 +459,7 @@ function filteredPosts(){
     return os.some(o=>{const c=byId('customers',o.customerId)||{};return norm(c.name+' '+c.fb).includes(q)||(phoneNorm(q)&&phoneNorm(c.phone).includes(phoneNorm(q)))||norm(itemsText(o)).includes(q);});
   });
 }
-const showEmbed=p=>p.url&&!ui.noEmbed[p.id];
+const showEmbed=p=>p.url&&!isShareLink(p.url)&&!ui.noEmbed[p.id];
 function renderPostList(){
   const list=$('#postList');if(!list)return;
   const posts=filteredPosts();
@@ -403,7 +479,7 @@ function renderPostList(){
 function postHead(p){
   return `<div class="pt"><div class="ptitle">${esc(postTitle(p))}</div>
   <div class="pmeta">${dmy(p.date)}${p.url?` · <a href="${esc(p.url)}" target="_blank" rel="noopener">Mở bài trên Facebook ↗</a>`:' · chưa có link bài'}</div></div>
-  <div class="pbtns">${p.url?`<button class="small" data-act="toggleEmbed" data-id="${p.id}">${showEmbed(p)?'Ẩn bài FB':'Hiện bài FB'}</button>`:''}<button class="small" data-act="editPost" data-id="${p.id}">Sửa</button></div>`;
+  <div class="pbtns">${p.url&&!isShareLink(p.url)?`<button class="small" data-act="toggleEmbed" data-id="${p.id}">${showEmbed(p)?'Ẩn bài FB':'Hiện bài FB'}</button>`:''}<button class="small" data-act="editPost" data-id="${p.id}">Sửa</button></div>`;
 }
 function fbSrc(url){
   const isVideo=/\/(videos?|reel|watch)\b/.test(url)||/fb\.watch/.test(url);
@@ -421,7 +497,7 @@ function orderRow(o,opt={}){
   const p=opt.showPost?byId('posts',o.postId):null;
   const pk=payKind(o),rem=remainOf(o);
   return `<div class="orow" data-act="editOrder" data-id="${o.id}">
-    <div class="l1"><b>${esc(c.name||c.phone||'Khách')}</b><span class="chip st-${o.status}">${ST[o.status]||''}</span>${active(o)?`<span class="chip pk-${pk[0]}">${pk[1]}</span>`:''}${o.tracking?`<span class="chip">VĐ: ${esc(o.tracking)}</span>`:''}</div>
+    <div class="l1"><b>${esc(c.name||c.phone||'Khách')}</b><span class="chip st-${o.status}">${ST[o.status]||''}</span>${active(o)?`<span class="chip pk-${pk[0]}">${pk[1]}</span>`:''}${o.carrier||o.tracking?`<span class="chip">${o.carrier?CARRIERS[o.carrier].name:'VĐ'}${o.tracking?': '+esc(o.tracking):''}</span>`:''}</div>
     ${p||opt.showPost?`<div class="l3">${esc(postTitle(p))} · ${dmy(o.date)}</div>`:''}
     <div class="l2">${esc(itemsText(o))||'<i>chưa có món</i>'}</div>
     <div class="l3">Tổng ${fmt(totalOf(o))} · Đã trả ${fmt(paidOf(o))} · ${rem>0?`<b class="rem">Còn thu ${fmt(rem)}</b>`:'<b class="okc">Đủ tiền</b>'}</div>
@@ -430,7 +506,8 @@ function orderRow(o,opt={}){
 function postBody(p){
   const os=ordersOfPost(p.id),s=stats(os);
   const limit=ui.moreOrders[p.id]?999:5;
-  return `${(p.images||[]).length?`<div class="photos">${p.images.map((src,i)=>`<img src="${src}" data-act="viewImg" data-id="${p.id}" data-i="${i}" alt="">`).join('')}</div>`:''}
+  return `${isShareLink(p.url)?`<div class="hint" style="margin-top:6px">Link chia sẻ không hiện được khung bài. Bấm "Mở bài trên Facebook" để xem${(p.images||[]).length?'':', hoặc bấm Sửa để thêm ảnh sản phẩm cho dễ nhớ'}.</div>`:''}
+  ${(p.images||[]).length?`<div class="photos">${p.images.map((src,i)=>`<img src="${src}" data-act="viewImg" data-id="${p.id}" data-i="${i}" alt="">`).join('')}</div>`:''}
   ${p.note?`<div class="note">${esc(p.note)}</div>`:''}
   <div class="stats"><span><b>${s.cust}</b> khách</span><span><b>${s.qty}</b> món</span><span>Tổng <b>${fmt(s.total)}</b></span><span>Đã thu <b>${fmt(s.paid)}</b></span><span>Còn thu <b class="rem">${fmt(s.remain)}</b></span>${s.unsent?`<span><b>${s.unsent}</b> đơn chưa gửi</span>`:''}</div>
   ${os.slice(0,limit).map(o=>orderRow(o)).join('')}
@@ -457,6 +534,7 @@ function openPost(id){
   const fn=()=>`<div class="sh-head"><b>${pe.isNew?'Bài đăng mới':'Sửa bài đăng'}</b><button data-act="closeModal">✕</button></div>
   <div class="sh-body"><div class="box">
     <label>Link bài Facebook<input id="pUrl" value="${esc(pe.p.url)}" placeholder="Dán link bài (Bài viết > ... > Sao chép liên kết)" inputmode="url"></label>
+    <div class="hint">Link dạng facebook.com/share/... sẽ được tự đổi sang link thật khi đã nối Google Sheet. Chỉ bài Công khai mới hiện được khung bài trong app.</div>
     <label>Tên gợi nhớ<input id="pTitle" value="${esc(pe.p.title)}" placeholder="VD: Áo len cổ lọ đợt 15/12"></label>
     <label>Ngày đăng<input id="pDate" type="date" value="${esc(pe.p.date)}"></label>
     <label>Nội dung, giá, ghi chú<textarea id="pNote" rows="3" placeholder="Có thể dán lại nội dung bài để dễ nhớ">${esc(pe.p.note)}</textarea></label>
@@ -480,11 +558,31 @@ async function addPhotos(files){
   const el=$('#pPhotos');if(el)el.innerHTML=photosEd();
 }
 function cleanUrl(u){u=String(u||'').trim();if(u&&!/^https?:\/\//i.test(u))u='https://'+u;return u;}
-function savePost(){
+async function resolveFb(url){
+  if(!set.url)return{err:'Chưa nối Google Sheet nên app không đổi được link chia sẻ sang link thật.'};
+  const ac=new AbortController();const tm=setTimeout(()=>ac.abort(),25000);
+  try{
+    const r=await fetch(set.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({key:set.key||'',action:'resolve',url}),signal:ac.signal});
+    const j=await r.json();
+    if(!j.ok)return{err:j.error||'Google Sheet báo lỗi'};
+    if(j.resolved===undefined)return{err:'Mã Apps Script trên Google Sheet là bản cũ, cần cập nhật (xem Cài đặt).'};
+    if(!j.resolved)return{err:'Facebook không cho lấy link thật, thường do bài không để chế độ Công khai.'};
+    return{url:j.url};
+  }catch(e){return{err:'Không kết nối được Google Sheet.'};}
+  finally{clearTimeout(tm);}
+}
+async function savePost(){
   const p=pe.p;p.url=cleanUrl($('#pUrl').value);p.title=$('#pTitle').value.trim();p.date=$('#pDate').value||today();p.note=$('#pNote').value.trim();
   if(!p.url&&!p.title&&!p.images.length){toast('Nhập link bài hoặc tên gợi nhớ');return;}
-  if(pe.isNew&&p.url){const dup=live('posts').find(x=>x.url===p.url);if(dup){toast('Link này đã có bài: '+postTitle(dup));return;}}
-  upsert('posts',p);persist();toast('Đã lưu bài');
+  if(isShareLink(p.url)){
+    const btn=$('[data-act=savePost]');if(btn){btn.disabled=true;btn.textContent='Đang lấy link thật…';}
+    const r=await resolveFb(p.url);
+    if(btn){btn.disabled=false;btn.textContent='Lưu bài';}
+    if(r.url){p.shareUrl=p.url;p.url=r.url;pe.msg='Đã lưu bài và đổi link chia sẻ sang link thật';}
+    else pe.msg=r.err+' App vẫn giữ link chia sẻ để bấm mở.';
+  }
+  if(pe.isNew&&p.url){const dup=live('posts').find(x=>x.url===p.url||x.shareUrl===p.url);if(dup){toast('Link này đã có bài: '+postTitle(dup));return;}}
+  upsert('posts',p);persist();toast(pe.msg||'Đã lưu bài');pe.msg='';
   ui.q='';closeModal();
   if(pe.isNew&&ui.tab!=='posts'){ui.tab='posts';render();}
 }
@@ -535,7 +633,8 @@ function orderEdHtml(){
   </div>
   <div class="box"><h4>Trạng thái</h4>
     <div class="chips" id="stChips">${stChips()}</div>
-    <div class="grid2"><input id="oTrack" value="${esc(o.tracking)}" placeholder="Mã vận đơn bưu điện"><input id="oDate" type="date" value="${esc(o.date)}" title="Ngày chốt đơn"></div>
+    <div id="shipBox">${shipBox()}</div>
+    <label>Ngày chốt đơn<input id="oDate" type="date" value="${esc(o.date)}"></label>
     <textarea id="oNote" rows="2" placeholder="Ghi chú đơn" style="margin-top:6px">${esc(o.note)}</textarea>
     <button class="small" data-act="copyShip" style="margin-top:6px">Sao chép thông tin gửi hàng</button>
   </div>
@@ -585,6 +684,13 @@ function moneyBox(){
 function payRows(){
   return ed.o.payments.map((p,i)=>`<div class="pay"><span>${dmy(p.date)} · <b>${fmt(p.amount)}</b>${p.note?' · '+esc(p.note):''}</span><button data-act="delPay" data-i="${i}" title="Xóa lần trả này">✕</button></div>`).join('')||'<div class="hint">Chưa ghi khoản tiền nào.</div>';
 }
+function shipBox(){
+  const o=ed.o;
+  if(!['gui','xong'].includes(o.status)&&!o.carrier&&!o.tracking)return'';
+  const needCode=o.carrier==='spx'||o.carrier==='vtp'||(!o.carrier&&o.tracking);
+  return `<label>Gửi bằng</label><div class="chips">${Object.entries(CARRIERS).map(([k,c])=>`<button class="chip ${o.carrier===k?'on':''}" data-act="setCarrier" data-k="${k}">${c.name}</button>`).join('')}</div>
+  ${needCode?`<div class="row"><input id="oTrack" value="${esc(o.tracking)}" placeholder="Mã vận đơn ${o.carrier?CARRIERS[o.carrier].name:''}" autocomplete="off"><button class="small" data-act="track" style="white-space:nowrap">Tra cứu</button></div>`:''}`;
+}
 function stChips(){return STATUS.map(([k,t])=>`<button class="chip ${ed.o.status===k?'on':''}" data-act="setSt" data-k="${k}">${t}</button>`).join('');}
 function refreshMoney(){const m=$('#moneyBox');if(m)m.innerHTML=moneyBox();}
 function suggestCust(q){
@@ -625,7 +731,7 @@ function parseMsg(txt){
 function saveOrder(){
   const o=ed.o,c=ed.c;
   c.name=$('#cName').value.trim();c.phone=$('#cPhone').value.trim();c.address=$('#cAddr').value.trim();c.fb=$('#cFb').value.trim();
-  o.postId=$('#oPost').value;o.tracking=$('#oTrack').value.trim();o.note=$('#oNote').value.trim();o.date=$('#oDate').value||today();
+  o.postId=$('#oPost').value;o.tracking=(o.carrier==='direct'?'':(o.tracking||'').trim());o.note=$('#oNote').value.trim();o.date=$('#oDate').value||today();
   if(!o.postId){toast('Chưa có bài đăng. Hãy tạo bài trước.');return;}
   if(!c.name&&!c.phone){toast('Nhập tên hoặc số điện thoại khách');$('#cName').focus();return;}
   // tìm khách cũ theo SĐT nếu chưa chọn
@@ -639,6 +745,7 @@ function saveOrder(){
   o.customerId=cust.id;
   o.items=o.items.filter(i=>i.name||+i.price);
   o.items.forEach(i=>{i.qty=Math.max(0,parseInt(i.qty,10)||0);});
+  if(fillPaidForReceived(o))toast('Đơn Khách đã nhận: đã ghi đủ tiền');
   upsert('orders',o);persist();toast('Đã lưu đơn của '+(cust.name||cust.phone));
   closeModal();
 }
@@ -678,7 +785,7 @@ function renderSum(v){
     if(ui.sumTab==='all'){
       const f=ui.f;
       top+=`<div class="box"><div class="grid2"><label style="margin-top:0">Từ ngày<input type="date" id="fFrom" value="${f.from}"></label><label style="margin-top:0">Đến ngày<input type="date" id="fTo" value="${f.to}"></label></div>
-      <div class="grid2"><label>Trạng thái<select id="fStatus"><option value="">Tất cả</option><option value="open" ${f.status==='open'?'selected':''}>Chưa xong (trừ Xong, Hủy)</option>${STATUS.map(([k,t])=>`<option value="${k}" ${f.status===k?'selected':''}>${t}</option>`).join('')}</select></label>
+      <div class="grid2"><label>Trạng thái<select id="fStatus"><option value="">Tất cả</option><option value="open" ${f.status==='open'?'selected':''}>Chưa xong (trừ Khách đã nhận, Hủy)</option>${STATUS.map(([k,t])=>`<option value="${k}" ${f.status===k?'selected':''}>${t}</option>`).join('')}</select></label>
       <label>Tiền<select id="fMoney"><option value="">Tất cả</option><option value="owe" ${f.money==='owe'?'selected':''}>Còn phải thu</option><option value="nopay" ${f.money==='nopay'?'selected':''}>Chưa trả đồng nào (thu khi nhận)</option><option value="dep" ${f.money==='dep'?'selected':''}>Đã cọc</option><option value="full" ${f.money==='full'?'selected':''}>Đã trả đủ</option></select></label></div>
       <label>Tìm<input id="fQ" type="search" value="${esc(f.q)}" placeholder="Tên khách, SĐT, tên món, mã vận đơn"></label>
       <div class="row" style="margin-top:8px"><button class="small" data-act="clearF">Bỏ lọc</button><button class="small" data-act="exportCsv">Xuất Excel (CSV)</button></div></div>`;
@@ -749,10 +856,10 @@ function aggText(pid){
 }
 function exportCsv(){
   const os=filterOrders();
-  const head=['Ngày','Bài đăng','Link bài','Khách','SĐT','Địa chỉ','Hàng','Số lượng','Phí ship','Tổng tiền','Đã trả','Còn thu','Thanh toán','Trạng thái','Mã vận đơn','Ghi chú'];
+  const head=['Ngày','Bài đăng','Link bài','Khách','SĐT','Địa chỉ','Hàng','Số lượng','Phí ship','Tổng tiền','Đã trả','Còn thu','Thanh toán','Trạng thái','Gửi bằng','Mã vận đơn','Ghi chú'];
   const q=v=>{v=String(v==null?'':v);return /[",\n;]/.test(v)||/^0\d/.test(v)?'"'+(/^0\d/.test(v)?'=""'+v+'""':v.replace(/"/g,'""'))+'"':v;};
   const rows=os.map(o=>{const p=byId('posts',o.postId)||{},c=byId('customers',o.customerId)||{};
-    return [dmy(o.date),postTitle(p),p.url||'',c.name,c.phone,c.address,itemsText(o),qtyOf(o),o.ship||0,totalOf(o),paidOf(o),remainOf(o),payKind(o)[1],ST[o.status],o.tracking,o.note];});
+    return [dmy(o.date),postTitle(p),p.url||'',c.name,c.phone,c.address,itemsText(o),qtyOf(o),o.ship||0,totalOf(o),paidOf(o),remainOf(o),payKind(o)[1],ST[o.status],o.carrier?CARRIERS[o.carrier].name:'',o.tracking,o.note];});
   download('don-hang-'+today()+'.csv','\ufeff'+[head,...rows].map(r=>r.map(q).join(',')).join('\r\n'),'text/csv;charset=utf-8');
 }
 
@@ -769,6 +876,7 @@ function renderSet(v){
   <label>Mã bí mật (giống dòng MA_BI_MAT trong mã Apps Script)<input id="sKey" value="${esc(set.key||'')}" placeholder="VD: hao-shop-2026"></label>
   <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="sAuto" style="width:auto" ${set.auto!==false?'checked':''}> Tự đồng bộ sau mỗi lần sửa và khi mở app</label>
   <div class="row" style="margin-top:8px"><button class="primary" data-act="saveSync">Lưu và đồng bộ ngay</button>${set.url?'<button data-act="unlink">Ngắt kết nối</button>':''}</div>
+  ${set.url&&set.gsVersion&&set.gsVersion<GS_VERSION?`<div class="banner">Mã Apps Script trên Google Sheet là bản cũ. Bạn cập nhật theo mục "Cập nhật mã Apps Script" bên dưới để app tự đổi được link chia sẻ Facebook.</div>`:''}
   <p class="hint">${set.lastSync?'Đồng bộ lần cuối: '+new Date(set.lastSync).toLocaleString('vi-VN'):'Chưa đồng bộ lần nào.'}${syncErr?' · Lỗi gần nhất: '+esc(syncErr):''}</p>
   <details><summary style="cursor:pointer;font-weight:600">Cách kết nối Google Sheet (làm một lần, khoảng 5 phút)</summary>
   <ol class="steps">
@@ -781,6 +889,15 @@ function renderSet(v){
    <li>Trên điện thoại hoặc máy tính còn lại, mở app, nhập đúng link và mã đó. Đơn hàng sẽ tự về.</li>
   </ol>
   <button data-act="copyGs">Sao chép mã Apps Script</button>
+  </details>
+  <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:600">Cập nhật mã Apps Script (khi app báo bản cũ)</summary>
+  <ol class="steps">
+   <li>Mở Google Sheet đang nối với app, bấm <b>Tiện ích mở rộng → Apps Script</b>.</li>
+   <li>Trước khi xóa, ghi lại mã bí mật đang có ở dòng <code>MA_BI_MAT</code>.</li>
+   <li>Xóa hết mã cũ, dán mã mới (nút "Sao chép mã Apps Script" ở trên), rồi điền lại đúng mã bí mật cũ vào dòng <code>MA_BI_MAT</code>. Bấm Lưu.</li>
+   <li>Bấm <b>Triển khai → Quản lý các lần triển khai</b>, bấm biểu tượng bút chì, ở mục Phiên bản chọn <b>Phiên bản mới</b>, bấm <b>Triển khai</b>. Google sẽ hỏi cấp quyền thêm (để mở link Facebook), bạn cho phép.</li>
+   <li>Link ứng dụng web giữ nguyên, không cần nhập lại trong app. Quay lại app bấm <b>Lưu và đồng bộ ngay</b>.</li>
+  </ol>
   <p class="hint">Ai có cả link và mã bí mật thì đọc được dữ liệu, nên đừng gửi hai thứ này cho người khác.</p>
   </details></div>
 
@@ -803,8 +920,8 @@ async function syncNow(manual){
     const r=await fetch(set.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({key:set.key||'',data:db}),redirect:'follow'});
     let j;try{j=await r.json();}catch(e){throw new Error('Link không đúng hoặc Apps Script chưa triển khai cho "Bất kỳ ai"');}
     if(!j.ok)throw new Error(j.error||'Google Sheet báo lỗi');
-    db=mergeDb(db,j.data||{});saveLocal();
-    set.lastSync=Date.now();saveSet();syncErr='';syncState='ok';
+    db=mergeDb(db,j.data||{});saveLocal();if(fixReceived())scheduleSync();
+    set.gsVersion=j.version||1;set.lastSync=Date.now();saveSet();syncErr='';syncState='ok';
     if(manual)toast('Đã đồng bộ với Google Sheet');
     if(modalOpen())pendingRender=true;else if(ui.tab!=='set')render();
   }catch(e){
@@ -878,7 +995,19 @@ const ACT={
   payFull:()=>{const r=totalOf(ed.o)-paidOf(ed.o);if(r<=0){toast('Đơn đã đủ tiền');return;}
     ed.o.payments.push({id:uid(),amount:r,date:today(),note:$('#payNote').value.trim()||'trả đủ'});$('#payNote').value='';$('#payRows').innerHTML=payRows();refreshMoney();},
   delPay:t=>{ed.o.payments.splice(+t.dataset.i,1);$('#payRows').innerHTML=payRows();refreshMoney();},
-  setSt:t=>{ed.o.status=t.dataset.k;$('#stChips').innerHTML=stChips();},
+  setSt:async t=>{const k=t.dataset.k;if(k===ed.o.status)return;
+    const r=totalOf(ed.o)-paidOf(ed.o);
+    let msg='Đổi trạng thái đơn sang: '+ST[k]+'.';
+    if(k==='xong'&&r>0)msg+='\nApp sẽ ghi khách đã trả đủ, thêm '+fmt(r)+' vào Đã trả.';
+    if(!(await ask(msg)))return;
+    ed.o.status=k;
+    if(k==='xong'&&fillPaidForReceived(ed.o)){$('#payRows').innerHTML=payRows();refreshMoney();}
+    if((k==='gui'||k==='xong')&&!ed.o.carrier)ed.o.carrier='';
+    $('#stChips').innerHTML=stChips();$('#shipBox').innerHTML=shipBox();},
+  setCarrier:t=>{ed.o.carrier=t.dataset.k;$('#shipBox').innerHTML=shipBox();const tr=$('#oTrack');if(tr&&!tr.value)tr.focus();},
+  track:()=>{const code=(ed.o.tracking||'').trim();const c=CARRIERS[ed.o.carrier];if(!code){toast('Nhập mã vận đơn trước');return;}
+    if(!c||!c.url){toast('Chọn SPX hoặc ViettelPost');return;}
+    window.open(c.url(code),'_blank','noopener');copyText(code);toast('Đã sao chép mã '+code+', dán vào ô tra cứu nếu trang chưa tự điền');},
   pickCust:t=>{const c=byId('customers',t.dataset.id);ed.c=clone(c);$('#cSug').innerHTML='';setCustFields();},
   custNew:()=>{ed.c={id:'',name:'',phone:'',address:'',fb:''};setCustFields();$('#cName').focus();},
   parseMsg:()=>{const r=parseMsg($('#pasteMsg').value);if(!r.name&&!r.phone&&!r.address){toast('Không tách được, hãy nhập tay');return;}
@@ -926,6 +1055,7 @@ document.addEventListener('input',e=>{
   if(t.id==='cName'){suggestCust(t.value);if(ed.c.id&&norm(t.value)!==norm(ed.c.name)){/* giữ khách, đổi tên */}return;}
   if(t.id==='cPhone'){const pq=phoneNorm(t.value);if(!ed.c.id&&pq.length>=9){const old=live('customers').find(x=>phoneNorm(x.phone)===pq);if(old){ed.c=clone(old);setCustFields();toast('Số này là khách cũ: '+old.name);}}return;}
   if(t.id==='oShip'){ed.o.ship=parseMoney(t.value);refreshMoney();return;}
+  if(t.id==='oTrack'){ed.o.tracking=t.value;return;}
   const row=t.closest('.item');
   if(row){const i=+row.dataset.i,k=t.dataset.k,it=ed.o.items[i];if(!it)return;
     if(k==='price')it.price=parseMoney(t.value);else if(k==='qty')it.qty=parseInt(t.value,10)||0;else it[k]=t.value;
@@ -956,6 +1086,7 @@ document.addEventListener('paste',e=>{
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&set.url&&set.auto!==false)syncNow(false);});
 
+if(fixReceived())setTimeout(scheduleSync,0);
 render();
 if(set.url&&set.auto!==false)syncNow(false);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
