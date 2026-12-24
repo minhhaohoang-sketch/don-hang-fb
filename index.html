@@ -471,12 +471,14 @@ function renderPostsView(v){
     v.dataset.tab='posts';
     v.innerHTML=`<div id="banner"></div>
     <div class="toolbar"><input id="qPosts" type="search" placeholder="Tìm bài, tên khách, số điện thoại" value="${esc(ui.q)}"><button class="primary" data-act="newPost">+ Bài mới</button></div>
+    ${set.fbAppId?`<div class="row" style="margin:-2px 0 8px"><button class="small" data-act="fbImport">Lấy bài từ Facebook</button><span class="hint">Lấy các bài bạn mới đăng trên Facebook cá nhân</span></div>`:''}
     <div class="chips" id="pf"></div><div id="postList"></div>`;
   }
   const pf=[['all','Tất cả'],['unsent','Còn đơn chưa gửi'],['owe','Còn tiền chưa thu']];
   $('#pf').innerHTML=pf.map(([k,t])=>`<button class="chip ${ui.pf===k?'on':''}" data-act="pf" data-k="${k}">${t}</button>`).join('');
   $('#banner').innerHTML=(!set.url&&live('orders').length&&!set.hideBanner)?`<div class="banner">Đơn hàng đang chỉ lưu trên máy này. Nên <button class="link" data-act="tab" data-tab="set">kết nối Google Sheet hoặc tải file sao lưu</button> để không mất dữ liệu.</div>`:'';
   renderPostList();
+  if(set.fbAppId)loadFbSdk().catch(()=>{});
 }
 function filteredPosts(){
   const q=norm(ui.q);
@@ -889,6 +891,83 @@ function filterOrders(){
     return true;
   }).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.createdAt||0)-(a.createdAt||0));
 }
+/* ============ Lấy bài từ Facebook cá nhân (app Facebook riêng của bạn) ============ */
+const FB_VER='v25.0';
+let fbSdkP=null,fbReady=false;
+function loadFbSdk(){
+  if(!set.fbAppId)return Promise.reject(new Error('Chưa nhập App ID'));
+  if(fbSdkP)return fbSdkP;
+  fbSdkP=new Promise((res,rej)=>{
+    window.fbAsyncInit=()=>{try{FB.init({appId:set.fbAppId,version:FB_VER,xfbml:false,cookie:true});fbReady=true;fbWatch();res(window.FB);}catch(e){rej(e);}};
+    const sc=document.createElement('script');sc.src='https://connect.facebook.net/vi_VN/sdk.js';sc.async=true;sc.crossOrigin='anonymous';
+    sc.onerror=()=>{fbSdkP=null;rej(new Error('Không tải được Facebook. Kiểm tra mạng, hoặc tắt chặn quảng cáo cho trang này.'));};
+    document.head.appendChild(sc);
+  });
+  return fbSdkP;
+}
+const fbApi=(path,params)=>new Promise((res,rej)=>FB.api(path,'get',params||{},r=>{if(!r||r.error)rej(new Error((r&&r.error&&r.error.message)||'Facebook không trả dữ liệu'));else res(r);}));
+let fbStatus=null;
+function fbWatch(){FB.getLoginStatus(st=>{fbStatus=st;},true);FB.Event.subscribe('auth.statusChange',st=>{fbStatus=st;});}
+function fbKnown(fp){ // bài Facebook này đã có trong app chưa
+  const pid=String(fp.id||'').split('_').pop();
+  return live('posts').some(p=>p.fbId===fp.id||(fp.permalink_url&&(p.url===fp.permalink_url||p.shareUrl===fp.permalink_url))||(pid&&pid.length>6&&(p.url||'').includes(pid)));
+}
+let fbx=null;
+function fbImportStart(){ // FB.login phải được gọi ngay trong lúc bấm, nếu không trình duyệt chặn cửa sổ đăng nhập
+  if(!window.FB||!fbReady){toast('Đang tải Facebook, bạn bấm lại sau vài giây');loadFbSdk().catch(e=>toast(e.message));return;}
+  if(fbStatus&&fbStatus.status==='connected'&&!fbNeedLogin){fbFetchPosts();return;}
+  FB.login(r=>{fbStatus=r;if(r&&r.status==='connected'){fbNeedLogin=false;fbFetchPosts();}else toast('Bạn chưa đăng nhập hoặc chưa cho phép xem bài');},fbNeedLogin?{scope:'user_posts',auth_type:'rerequest'}:{scope:'user_posts'});
+}
+let fbNeedLogin=false;
+async function fbFetchPosts(){
+  toast('Đang lấy bài từ Facebook…');
+  try{
+    const perm=await fbApi('/me/permissions');
+    if(!(perm.data||[]).some(x=>x.permission==='user_posts'&&x.status==='granted')){fbNeedLogin=true;toast('Facebook chưa cho phép xem bài. Bấm Lấy bài từ Facebook lần nữa và chọn cho phép.');return;}
+    const r=await fbApi('/me/posts',{fields:'id,message,created_time,permalink_url,full_picture',limit:30});
+    const all=(r.data||[]).filter(x=>x.permalink_url);
+    fbx={list:all,sel:{}};
+    const since=Date.now()-45*864e5;
+    all.forEach(x=>{fbx.sel[x.id]=!fbKnown(x)&&new Date(x.created_time).getTime()>since;});
+    showModal(fbImportHtml);
+  }catch(e){fbNeedLogin=true;toast('Facebook báo lỗi: '+e.message+'. Bấm Lấy bài từ Facebook lần nữa để đăng nhập lại.');}
+}
+function fbImportHtml(){
+  const n=Object.values(fbx.sel).filter(Boolean).length;
+  return `<div class="sh-head"><b>Lấy bài từ Facebook</b><button data-act="closeModal">✕</button></div>
+  <div class="sh-body"><div class="hint" style="margin-bottom:8px">${fbx.list.length} bài gần nhất trên trang cá nhân của bạn. Bài đã có trong app thì không chọn sẵn.</div>
+  ${fbx.list.map(x=>{const known=fbKnown(x),d=new Date(x.created_time);return `<div class="orow" style="cursor:default;display:flex;gap:8px;align-items:flex-start">
+    <input type="checkbox" data-fbsel="${esc(x.id)}" ${fbx.sel[x.id]?'checked':''} style="width:auto;margin-top:4px">
+    ${x.full_picture?`<img src="${esc(x.full_picture)}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:6px;flex:0 0 auto" referrerpolicy="no-referrer">`:''}
+    <div style="flex:1;min-width:0"><div class="l3">${d.toLocaleDateString('vi-VN')} ${d.toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'})}${known?' · <b class="okc">đã có trong app</b>':''}</div>
+    <div class="l2" style="white-space:pre-wrap;max-height:4.5em;overflow:hidden">${esc((x.message||'(bài không có chữ)').slice(0,300))}</div></div></div>`;}).join('')||'<div class="empty">Facebook không trả bài nào.</div>'}
+  </div>
+  <div class="sh-foot"><button class="primary" data-act="fbAdd" ${n?'':'disabled'}>Thêm ${n} bài vào app</button></div>`;
+}
+function fbImageToData(url){ // ảnh Facebook có hạn dùng, nên lưu một bản nhỏ trong app nếu trình duyệt cho phép
+  return new Promise(res=>{const img=new Image();img.crossOrigin='anonymous';img.referrerPolicy='no-referrer';
+    const t=setTimeout(()=>res(''),12000);
+    img.onload=()=>{clearTimeout(t);try{const m=640,sc=Math.min(1,m/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);c.getContext('2d').drawImage(img,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',0.7));}catch(e){res('');}};
+    img.onerror=()=>{clearTimeout(t);res('');};img.src=url;});
+}
+async function fbAdd(){
+  const pick=fbx.list.filter(x=>fbx.sel[x.id]&&!fbKnown(x));
+  if(!pick.length){toast('Các bài đã chọn đều có trong app rồi');return;}
+  const btn=$('[data-act=fbAdd]');if(btn){btn.disabled=true;btn.textContent='Đang thêm…';}
+  let n=0,noImg=0;
+  for(const x of pick){
+    const d=new Date(x.created_time),msg=(x.message||'').trim();
+    const first=(msg.split('\n').find(l=>l.trim())||'').trim();
+    const img=x.full_picture?await fbImageToData(x.full_picture):'';
+    if(x.full_picture&&!img)noImg++;
+    upsert('posts',{id:uid(),fbId:x.id,url:x.permalink_url,title:first.length>60?first.slice(0,57)+'…':first,
+      date:new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10),note:msg,images:img?[img]:[],createdAt:Date.now()});
+    n++;
+  }
+  persist();toast('Đã thêm '+n+' bài từ Facebook'+(noImg?', '+noImg+' bài không lưu được ảnh (vẫn xem được trong khung bài)':''));
+  fbx=null;closeModal();ui.tab='posts';render();
+}
+
 /* ============ SPX: địa chỉ, cân nặng, xuất file ============ */
 let dvhcP=null;
 function loadDvhc(){
@@ -1247,6 +1326,23 @@ function renderSet(v){
   <p class="hint">Ai có cả link và mã bí mật thì đọc được dữ liệu, nên đừng gửi hai thứ này cho người khác.</p>
   </details></div>
 
+  <div class="card"><h3 style="margin-top:0">Lấy bài từ Facebook</h3>
+  <p class="hint">Dùng app Facebook riêng của bạn, để ở chế độ thử nghiệm, chỉ tài khoản của bạn dùng được. App chỉ đọc bài, không đăng gì lên Facebook. Đăng nhập lưu trong trình duyệt của từng máy, không gửi lên Google Sheet.</p>
+  <label>App ID của app Facebook<input id="sFbApp" value="${esc(set.fbAppId||'')}" placeholder="Dãy số, ví dụ 1234567890123456" inputmode="numeric"></label>
+  <div class="row" style="margin-top:8px"><button data-act="saveFbApp">Lưu App ID</button>${set.fbAppId?'<button data-act="fbLogout">Đăng xuất Facebook trên máy này</button>':''}</div>
+  <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:600">Cách tạo app Facebook (làm một lần, khoảng 10 phút)</summary>
+  <ol class="steps">
+   <li>Trên máy tính, mở <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">developers.facebook.com/apps</a>, đăng nhập bằng Facebook cá nhân đang bán hàng. Lần đầu Facebook sẽ hỏi đăng ký nhà phát triển, bạn làm theo (xác minh số điện thoại nếu được hỏi).</li>
+   <li>Bấm <b>Tạo ứng dụng</b>. Đặt tên, ví dụ "Quan ly don hang" (không được dùng chữ Facebook hay FB trong tên).</li>
+   <li>Ở bước chọn trường hợp sử dụng, chọn <b>Xác thực và yêu cầu dữ liệu từ người dùng bằng Đăng nhập Facebook</b>. Nếu được hỏi về doanh nghiệp, chọn chưa kết nối. Bấm tạo.</li>
+   <li>Vào <b>Trường hợp sử dụng</b>, bấm <b>Tùy chỉnh</b> ở mục Đăng nhập Facebook, tìm quyền <b>user_posts</b> và bấm <b>Thêm</b>. Nếu không thấy, bấm thêm trường hợp sử dụng về dùng thêm dữ liệu người dùng, rồi thêm user_posts ở đó.</li>
+   <li>Trong phần Cài đặt của Đăng nhập Facebook: bật <b>Đăng nhập bằng JavaScript SDK</b>, và ở ô <b>Miền được phép dùng JavaScript SDK</b> điền <code>https://minhhaohoang-sketch.github.io/</code>. Bấm lưu.</li>
+   <li>Vào <b>Cài đặt ứng dụng → Thông tin cơ bản</b>: ô Miền ứng dụng điền <code>minhhaohoang-sketch.github.io</code>. Bấm <b>Thêm nền tảng → Trang web</b>, URL trang web điền <code>https://minhhaohoang-sketch.github.io/don-hang-fb/</code>. Bấm lưu.</li>
+   <li>Giữ app ở chế độ <b>Đang phát triển</b>, đừng bấm xuất bản. Sao chép <b>ID ứng dụng</b> ở đầu trang, dán vào ô App ID ở trên rồi bấm Lưu.</li>
+   <li>Sang mục Bài đăng, bấm <b>Lấy bài từ Facebook</b>, đăng nhập và cho phép xem bài. Mỗi máy làm một lần. Khi app báo cần đăng nhập lại, bạn bấm nút đó lần nữa.</li>
+  </ol>
+  <p class="hint">Muốn gỡ quyền: trên Facebook vào Cài đặt → Ứng dụng và trang web, xóa app này.</p></details></div>
+
   <div class="card"><h3 style="margin-top:0">Mặc định cho đơn SPX</h3>
   ${(()=>{const st=spxSet(),yn=(id,v)=>`<select id="${id}"><option value="Y" ${v==='Y'?'selected':''}>Có</option><option value="N" ${v!=='Y'?'selected':''}>Không</option></select>`;
   return `<div class="grid2"><label style="margin-top:0">Cho xem hàng, không cho thử${yn('spView',st.view)}</label><label style="margin-top:0">Cho phép thử hàng${yn('spTry',st.tryOn)}</label></div>
@@ -1389,6 +1485,12 @@ const ACT={
   copyAgg:t=>copyText(aggText(t.dataset.id)),
   openSources:t=>openSources(t.dataset.id),
   openSpx:()=>openSpxExport(),
+  fbImport:()=>fbImportStart(),
+  fbAdd:()=>fbAdd(),
+  saveFbApp:()=>{const v=$('#sFbApp').value.replace(/\D/g,'');if(v&&v.length<8){toast('App ID là dãy số dài, bạn kiểm tra lại');return;}
+    const changed=v!==(set.fbAppId||'');set.fbAppId=v;saveSet();
+    if(changed&&fbSdkP){toast('Đã lưu App ID, tải lại trang để dùng App ID mới');}else toast(v?'Đã lưu App ID. Sang mục Bài đăng, bấm Lấy bài từ Facebook':'Đã xóa App ID');render();},
+  fbLogout:()=>{if(window.FB&&fbReady)FB.getLoginStatus(st=>{if(st.status==='connected')FB.logout(()=>toast('Đã đăng xuất Facebook trên máy này'));else toast('Máy này chưa đăng nhập Facebook trong app');});else toast('Máy này chưa đăng nhập Facebook trong app');},
   spxAll:t=>{Object.keys(sx.sel).forEach(k=>sx.sel[k]=t.dataset.v==='1');drawModal();},
   spxExport:()=>spxExport(),
   saveSpx:()=>{set.spx={view:$('#spView').value,tryOn:$('#spTry').value,partial:$('#spPart').value,pay:$('#spPay').value,note:$('#spNote').value.trim()};saveSet();toast('Đã lưu mặc định SPX');},
@@ -1464,6 +1566,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const t=e.target;
+  if(t.dataset&&t.dataset.fbsel&&fbx){fbx.sel[t.dataset.fbsel]=t.checked;const b=$('[data-act=fbAdd]');const n=Object.values(fbx.sel).filter(Boolean).length;if(b){b.disabled=!n;b.textContent='Thêm '+n+' bài vào app';}return;}
   if(t.dataset&&t.dataset.spx&&sx){sx.sel[t.dataset.spx]=t.checked;drawModal();return;}
   if(se&&t.closest('[data-sid]')&&['size','color','qty','origin'].includes(t.dataset.k)){const sb=$('#stockBox');if(sb)sb.innerHTML=stockTable(se.p,se.p.sources,'modal');}
   if(t.tagName==='SELECT'&&t.closest('[data-sid]')){t.dispatchEvent(new Event('input',{bubbles:true}));return;}
