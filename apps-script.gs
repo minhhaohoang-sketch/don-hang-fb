@@ -16,7 +16,7 @@ const MA_BI_MAT = 'doi-ma-nay';
 
 const PHIEN_BAN = 2;
 const COLLS = ['posts', 'customers', 'orders'];
-const CARRIER_NAME = { spx: 'SPX', vtp: 'ViettelPost', direct: 'Ship trực tiếp' };
+const CARRIER_NAME = { spx: 'SPX', vtp: 'ViettelPost', jt: 'J&T', best: 'Best Express', direct: 'Ship trực tiếp' };
 const STATUS_NAME = { chot: 'Đã chốt', dat: 'Đã đặt TQ', ve: 'Hàng về', gui: 'Đã gửi', xong: 'Khách đã nhận', huy: 'Hủy' };
 
 function doGet(e) {
@@ -108,9 +108,9 @@ function writeViews_(d) {
       const v = [i.size, i.color].filter(String).join(', ');
       return i.name + (v ? ' (' + v + ')' : '') + ' x' + i.qty;
     }).join('; ');
-    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', CARRIER_NAME[o.carrier] || '', o.tracking || '', o.note || ''];
+    return [o.date || '', p.title || '', p.url || '', c.name || '', c.phone || '', c.address || '', items, t, pd, Math.max(0, t - pd), STATUS_NAME[o.status] || o.status || '', CARRIER_NAME[o.carrier] || o.carrier || '', o.carrier === 'direct' ? (o.shipper ? 'Shipper: ' + o.shipper : '') : (o.tracking || ''), o.note || ''];
   });
-  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Gửi bằng', 'Mã vận đơn', 'Ghi chú'], orderRows);
+  writeTable_('Don_hang', ['Ngày', 'Bài đăng', 'Link bài', 'Khách', 'SĐT', 'Địa chỉ', 'Hàng', 'Tổng tiền', 'Đã trả', 'Còn thu', 'Trạng thái', 'Gửi bằng', 'Mã vận đơn / Shipper', 'Ghi chú'], orderRows);
 
   const custRows = live('customers').map(function (c) {
     const os = orders.filter(function (o) { return o.customerId === c.id && o.status !== 'huy'; });
